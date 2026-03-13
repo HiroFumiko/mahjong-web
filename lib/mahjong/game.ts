@@ -1,4 +1,4 @@
-import { GameState, Player, Seat, Tile, Yaku, YAKU_DEFINITION, createWall } from './types';
+import { GameState, Player, Seat, Tile, Yaku, YAKU_DEFINITION, MeldType, createWall } from './types';
 
 // 局の風
 export const SEAT_ORDER: Seat[] = [Seat.TON, Seat.NAN, Seat.SHA, Seat.PEI];
@@ -77,7 +77,13 @@ export class MahjongGame {
   // 捨て牌
   discardTile(playerIndex: number, tileIndex: number): void {
     const player = this.state.players[playerIndex];
-    const tile = player.hand.splice(tileIndex, 1)[0];
+
+    // ツモ牌を捨てる場合
+    const isDiscardingTsumoTile = this.state.lastDrawnTile !== null && tileIndex === player.hand.length - 1;
+
+    // ツモ牌の場合は最後の牌を捨てる
+    const actualIndex = isDiscardingTsumoTile ? player.hand.length - 1 : tileIndex;
+    const tile = player.hand.splice(actualIndex, 1)[0];
 
     this.state.discards[playerIndex].push(tile);
     this.state.lastDiscard = { player: playerIndex, tile };
@@ -246,6 +252,178 @@ export class MahjongGame {
       }
       return false; // 字牌は么九扱い
     });
+  }
+
+  // ポン可能か判定
+  canPon(playerIndex: number, tile: Tile): boolean {
+    const player = this.state.players[playerIndex];
+
+    // 既にポンしていないか確認
+    if (player.melds.length >= 4) return false;
+
+    // 同じ牌が2枚以上あるか確認
+    const count = player.hand.filter(t => t.equals(tile)).length;
+    return count >= 2;
+  }
+
+  // ポン実行
+  pon(playerIndex: number, discardPlayerIndex: number, tileIndex: number): void {
+    const player = this.state.players[playerIndex];
+    const discardPlayer = this.state.players[discardPlayerIndex];
+
+    // 捨て牌を取得
+    const discardTile = this.state.discards[discardPlayerIndex].pop()!;
+
+    // 手牌から同じ牌を2枚削除
+    const matchingTiles = [];
+    for (let i = player.hand.length - 1; i >= 0; i--) {
+      if (player.hand[i].equals(discardTile)) {
+        matchingTiles.push(player.hand.splice(i, 1)[0]);
+        if (matchingTiles.length === 2) break;
+      }
+    }
+
+    // 副露に追加
+    player.melds.push({
+      type: MeldType.PON,
+      tiles: [discardTile, ...matchingTiles],
+      fromPlayer: discardPlayerIndex,
+    });
+
+    // 次のプレイヤーに移動
+    this.state.currentPlayer = playerIndex;
+  }
+
+  // チー可能か判定
+  canChi(playerIndex: number, tile: Tile): { canChi: boolean; combinations?: { tiles: Tile[] }[] } {
+    const player = this.state.players[playerIndex];
+
+    // 既にチーしていないか確認
+    if (player.melds.length >= 4) return { canChi: false };
+
+    // 字牌はチーできない
+    if (!tile.isNumberTile()) return { canChi: false };
+
+    const combinations: { tiles: Tile[] }[] = [];
+
+    // 順子のパターンを探す
+    // パターン1: tile-2, tile-1, tile
+    if (tile.number && tile.number > 2) {
+      const tile1 = new Tile(tile.type, tile.number - 1);
+      const tile2 = new Tile(tile.type, tile.number - 2);
+      if (player.hand.some(t => t.equals(tile1)) && player.hand.some(t => t.equals(tile2))) {
+        combinations.push({ tiles: [tile2, tile1, tile] });
+      }
+    }
+
+    // パターン2: tile-1, tile, tile+1
+    if (tile.number && tile.number > 1 && tile.number < 9) {
+      const tile1 = new Tile(tile.type, tile.number - 1);
+      const tile2 = new Tile(tile.type, tile.number + 1);
+      if (player.hand.some(t => t.equals(tile1)) && player.hand.some(t => t.equals(tile2))) {
+        combinations.push({ tiles: [tile1, tile, tile2] });
+      }
+    }
+
+    // パターン3: tile, tile+1, tile+2
+    if (tile.number && tile.number < 8) {
+      const tile1 = new Tile(tile.type, tile.number + 1);
+      const tile2 = new Tile(tile.type, tile.number + 2);
+      if (player.hand.some(t => t.equals(tile1)) && player.hand.some(t => t.equals(tile2))) {
+        combinations.push({ tiles: [tile, tile1, tile2] });
+      }
+    }
+
+    return { canChi: combinations.length > 0, combinations };
+  }
+
+  // カン可能か判定
+  canAnkan(playerIndex: number): { canAnkan: boolean; tiles?: Tile[] } {
+    const player = this.state.players[playerIndex];
+
+    // 既にカンしていないか確認
+    const kanCount = player.melds.filter(m => m.type === MeldType.ANKAN || m.type === MeldType.MINKAN).length;
+    if (kanCount >= 4) return { canAnkan: false };
+
+    // 暗刻を探す
+    for (let i = 0; i < player.hand.length - 3; i++) {
+      const tile1 = player.hand[i];
+      const tile2 = player.hand[i + 1];
+      const tile3 = player.hand[i + 2];
+      const tile4 = player.hand[i + 3];
+
+      if (tile1.equals(tile2) && tile2.equals(tile3) && tile3.equals(tile4)) {
+        return { canAnkan: true, tiles: [tile1, tile2, tile3, tile4] };
+      }
+    }
+
+    return { canAnkan: false };
+  }
+
+  // 暗カン実行
+  ankan(playerIndex: number, tileIndex: number): void {
+    const player = this.state.players[playerIndex];
+    const tile = player.hand[tileIndex];
+
+    // 手牌から同じ牌を4枚削除
+    const tilesToRemove = [];
+    for (let i = player.hand.length - 1; i >= 0; i--) {
+      if (player.hand[i].equals(tile)) {
+        tilesToRemove.push(player.hand.splice(i, 1)[0]);
+        if (tilesToRemove.length === 4) break;
+      }
+    }
+
+    // 副露に追加
+    player.melds.push({
+      type: MeldType.ANKAN,
+      tiles: tilesToRemove,
+      fromPlayer: playerIndex,
+    });
+
+    // ドラ牌を追加（簡易版：1枚追加）
+    const doraTile = this.state.wall.pop()!;
+    player.hand.push(doraTile);
+    this.state.remainingTiles--;
+
+    // 手牌をソート
+    this.sortHand(player);
+  }
+
+  // チー実行
+  chi(playerIndex: number, discardPlayerIndex: number, tileIndex: number, combinationIndex: number): void {
+    const player = this.state.players[playerIndex];
+    const discardPlayer = this.state.players[discardPlayerIndex];
+
+    // チー可能な組み合わせを取得
+    const discardTile = this.state.discards[discardPlayerIndex][tileIndex];
+    const chiResult = this.canChi(playerIndex, discardTile);
+
+    if (!chiResult.canChi || !chiResult.combinations) return;
+
+    const selectedCombination = chiResult.combinations[combinationIndex];
+
+    // 捨て牌を削除
+    this.state.discards[discardPlayerIndex].splice(tileIndex, 1);
+
+    // 手牌から使用する牌を削除
+    const tilesToRemove = selectedCombination.tiles.filter(t => !t.equals(discardTile));
+    for (const tileToRemove of tilesToRemove) {
+      const index = player.hand.findIndex(t => t.equals(tileToRemove));
+      if (index !== -1) {
+        player.hand.splice(index, 1);
+      }
+    }
+
+    // 副露に追加
+    player.melds.push({
+      type: MeldType.CHI,
+      tiles: selectedCombination.tiles,
+      fromPlayer: discardPlayerIndex,
+    });
+
+    // 次のプレイヤーに移動
+    this.state.currentPlayer = playerIndex;
   }
 
   // 点数計算（簡易版）

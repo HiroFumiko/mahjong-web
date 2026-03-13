@@ -18,6 +18,12 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
   const [selectedTile, setSelectedTile] = useState<number | null>(null);
   const [gameMessage, setGameMessage] = useState<string>('');
   const [showResult, setShowResult] = useState(false);
+  const [showPonOption, setShowPonOption] = useState(false);
+  const [showChiOption, setShowChiOption] = useState(false);
+  const [showKanOption, setShowKanOption] = useState(false);
+  const [ponTarget, setPonTarget] = useState<{ player: number; tileIndex: number } | null>(null);
+  const [chiTarget, setChiTarget] = useState<{ player: number; tileIndex: number; combinations: { tiles: Tile[] }[] } | null>(null);
+  const [kanTarget, setKanTarget] = useState<number | null>(null);
 
   const currentPlayer = state.players[state.currentPlayer];
   const isPlayerTurn = state.currentPlayer === 0; // プレイヤーのターンか
@@ -30,10 +36,25 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
       endGame(null);
       return;
     }
-    setState(game.getState());
+    const newState = game.getState();
+    setState(newState);
+
+    // 自分のターンでカン判定
+    if (state.currentPlayer === 0) {
+      const ankanResult = game.canAnkan(0);
+      if (ankanResult.canAnkan && ankanResult.tiles) {
+        const tileIndex = newState.players[0].hand.findIndex(t => t.equals(ankanResult.tiles![0]));
+        if (tileIndex !== -1) {
+          setKanTarget(tileIndex);
+          setShowKanOption(true);
+          setGameMessage('カン可能！');
+          return;
+        }
+      }
+    }
 
     // AIのターンなら自動で進める
-    if (state.currentPlayer !== 0) {
+    if (newState.currentPlayer !== 0) {
       setTimeout(() => aiTurn(), 500);
     }
   };
@@ -42,16 +63,43 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
   const discardTile = (tileIndex: number) => {
     game.discardTile(state.currentPlayer, tileIndex);
     setSelectedTile(null);
+    setShowPonOption(false);
+    setShowChiOption(false);
+    const discardPlayer = state.lastDiscard?.player;
     setState(game.getState());
 
     // ロン判定
     const player0 = state.players[0];
-    const discardPlayer = state.lastDiscard?.player;
     if (discardPlayer !== undefined && discardPlayer !== 0) {
       const ronCheck = game.checkRonWin(0);
       if (ronCheck.canWin) {
         handleWin(0, ronCheck.yaku, ronCheck.han, false);
         return;
+      }
+
+      // ポン判定
+      const lastDiscard = state.lastDiscard?.tile;
+      if (lastDiscard && game.canPon(0, lastDiscard)) {
+        setPonTarget({ player: discardPlayer, tileIndex: state.discards[discardPlayer].length - 1 });
+        setShowPonOption(true);
+        setGameMessage('ポン可能！');
+        return;
+      }
+
+      // チー判定（上家のみ）
+      const isLeftPlayer = (state.currentPlayer + 1) % 4 === 0;
+      if (isLeftPlayer && lastDiscard) {
+        const chiResult = game.canChi(0, lastDiscard);
+        if (chiResult.canChi) {
+          setChiTarget({
+            player: discardPlayer,
+            tileIndex: state.discards[discardPlayer].length - 1,
+            combinations: chiResult.combinations || [],
+          });
+          setShowChiOption(true);
+          setGameMessage('チー可能！');
+          return;
+        }
       }
     }
 
@@ -64,10 +112,11 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
     }
 
     game.nextPlayer();
-    setState(game.getState());
+    const newState = game.getState();
+    setState(newState);
 
     // 次のプレイヤーがAIなら自動ツモ
-    if (state.currentPlayer !== 0) {
+    if (newState.currentPlayer !== 0) {
       setTimeout(() => drawTile(), 500);
     }
   };
@@ -106,6 +155,88 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
     if (tsumoCheck.canWin) {
       handleWin(0, tsumoCheck.yaku, tsumoCheck.han, true);
     }
+  };
+
+  // ポン実行
+  const executePon = () => {
+    if (!ponTarget) return;
+
+    game.pon(0, ponTarget.player, ponTarget.tileIndex);
+    setShowPonOption(false);
+    setPonTarget(null);
+    setState(game.getState());
+  };
+
+  // ポンをスキップ
+  const skipPon = () => {
+    setShowPonOption(false);
+    setPonTarget(null);
+
+    // チー判定を再チェック
+    const lastDiscard = state.lastDiscard?.tile;
+    const discardPlayer = state.lastDiscard?.player;
+    if (lastDiscard && discardPlayer !== undefined) {
+      const chiResult = game.canChi(0, lastDiscard);
+      if (chiResult.canChi) {
+        setChiTarget({
+          player: discardPlayer,
+          tileIndex: state.discards[discardPlayer].length - 1,
+          combinations: chiResult.combinations || [],
+        });
+        setShowChiOption(true);
+        setGameMessage('チー可能！');
+        return;
+      }
+    }
+
+    game.nextPlayer();
+    const newState = game.getState();
+    setState(newState);
+
+    // 次のプレイヤーがAIなら自動ツモ
+    if (newState.currentPlayer !== 0) {
+      setTimeout(() => drawTile(), 500);
+    }
+  };
+
+  // チー実行
+  const executeChi = (combinationIndex: number) => {
+    if (!chiTarget) return;
+
+    game.chi(0, chiTarget.player, chiTarget.tileIndex, combinationIndex);
+    setShowChiOption(false);
+    setChiTarget(null);
+    setState(game.getState());
+  };
+
+  // チーをスキップ
+  const skipChi = () => {
+    setShowChiOption(false);
+    setChiTarget(null);
+    game.nextPlayer();
+    const newState = game.getState();
+    setState(newState);
+
+    // 次のプレイヤーがAIなら自動ツモ
+    if (newState.currentPlayer !== 0) {
+      setTimeout(() => drawTile(), 500);
+    }
+  };
+
+  // カン実行
+  const executeKan = () => {
+    if (kanTarget === null) return;
+
+    game.ankan(0, kanTarget);
+    setShowKanOption(false);
+    setKanTarget(null);
+    setState(game.getState());
+  };
+
+  // カンをスキップ
+  const skipKan = () => {
+    setShowKanOption(false);
+    setKanTarget(null);
   };
 
   // アガリ処理
@@ -185,26 +316,11 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
       <Card className="w-full max-w-6xl bg-gradient-to-b from-green-700 to-green-800 border-4 border-green-900 rounded-lg shadow-2xl">
         <div className="p-6">
 
-          {/* 上部：上家の捨て牌と手牌 */}
-          <div className="flex justify-between items-start mb-8">
-            {/* 左側：西家 */}
-            <div className="flex flex-col items-center">
-              <MahjongDiscard
-                discards={state.discards[1]}
-                playerName={`${state.players[1].name} (${state.players[1].score}点)`}
-                isRiichiDiscard={state.players[1].isRiichi}
-              />
-              <div className="mt-2">
-                <MahjongHand
-                  player={state.players[1]}
-                  isCurrentPlayer={state.currentPlayer === 1}
-                  showHidden={true}
-                />
-              </div>
-            </div>
+          {/* 4人が囲うレイアウト */}
+          <div className="grid grid-cols-[100px_1fr_100px] grid-rows-[80px_1fr_80px] gap-2 h-[500px]">
 
-            {/* 中央：北家（対面） */}
-            <div className="flex flex-col items-center">
+            {/* 上：北家（対面） */}
+            <div className="col-start-2 col-span-1 row-start-1 flex flex-col items-center">
               <MahjongDiscard
                 discards={state.discards[2]}
                 playerName={`${state.players[2].name} (${state.players[2].score}点)`}
@@ -219,8 +335,24 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
               </div>
             </div>
 
-            {/* 右側：東家 */}
-            <div className="flex flex-col items-center">
+            {/* 左：西家（下家） */}
+            <div className="col-start-1 row-start-2 flex flex-col items-center justify-center">
+              <MahjongDiscard
+                discards={state.discards[1]}
+                playerName={`${state.players[1].name} (${state.players[1].score}点)`}
+                isRiichiDiscard={state.players[1].isRiichi}
+              />
+              <div className="mt-2">
+                <MahjongHand
+                  player={state.players[1]}
+                  isCurrentPlayer={state.currentPlayer === 1}
+                  showHidden={true}
+                />
+              </div>
+            </div>
+
+            {/* 右：東家（上家） */}
+            <div className="col-start-3 row-start-2 flex flex-col items-center justify-center">
               <MahjongDiscard
                 discards={state.discards[3]}
                 playerName={`${state.players[3].name} (${state.players[3].score}点)`}
@@ -234,28 +366,29 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
                 />
               </div>
             </div>
-          </div>
 
-          {/* 下部：自分のエリア */}
-          <div className="flex gap-6">
-            {/* 左：自分の捨て牌 */}
-            <div className="flex-1">
-              <MahjongDiscard
-                discards={state.discards[0]}
-                playerName={`${state.players[0].name} (${state.players[0].score}点)`}
-                isRiichiDiscard={state.players[0].isRiichi}
-              />
+            {/* 下：自分（南家） */}
+            <div className="col-start-2 col-span-1 row-start-3 flex gap-4">
+              {/* 自分の捨て牌 */}
+              <div className="flex-1 flex flex-col items-center">
+                <MahjongDiscard
+                  discards={state.discards[0]}
+                  playerName={`${state.players[0].name} (${state.players[0].score}点)`}
+                  isRiichiDiscard={state.players[0].isRiichi}
+                />
+              </div>
+
+              {/* 自分の手牌 */}
+              <div className="flex-1 flex flex-col items-center">
+                <MahjongHand
+                  player={state.players[0]}
+                  isCurrentPlayer={state.currentPlayer === 0}
+                  onTileClick={isPlayerTurn ? (index) => setSelectedTile(index) : undefined}
+                  selectedTile={selectedTile}
+                />
+              </div>
             </div>
 
-            {/* 右：自分の手牌 */}
-            <div className="flex-1">
-              <MahjongHand
-                player={state.players[0]}
-                isCurrentPlayer={state.currentPlayer === 0}
-                onTileClick={isPlayerTurn ? (index) => setSelectedTile(index) : undefined}
-                selectedTile={selectedTile}
-              />
-            </div>
           </div>
 
           {/* アクションボタン */}
@@ -278,6 +411,48 @@ export function MahjongBoard({ onGameOver }: GameBoardProps) {
                   ツモ
                 </Button>
               )}
+            </div>
+          )}
+
+          {/* ポンオプション */}
+          {showPonOption && !showResult && (
+            <div className="mt-6 flex gap-4 justify-center bg-yellow-600 bg-opacity-90 py-3 rounded-lg">
+              <Button onClick={executePon} className="bg-white text-gray-900 hover:bg-gray-100">
+                ポン
+              </Button>
+              <Button onClick={skipPon} variant="outline" className="border-white text-white hover:bg-white hover:text-gray-900">
+                スキップ
+              </Button>
+            </div>
+          )}
+
+          {/* チーオプション */}
+          {showChiOption && !showResult && (
+            <div className="mt-6 flex gap-4 justify-center bg-blue-600 bg-opacity-90 py-3 rounded-lg">
+              {chiTarget?.combinations.map((combo, index) => (
+                <Button
+                  key={index}
+                  onClick={() => executeChi(index)}
+                  className="bg-white text-gray-900 hover:bg-gray-100"
+                >
+                  チー {index + 1}
+                </Button>
+              ))}
+              <Button onClick={skipChi} variant="outline" className="border-white text-white hover:bg-white hover:text-gray-900">
+                スキップ
+              </Button>
+            </div>
+          )}
+
+          {/* カンオプション */}
+          {showKanOption && !showResult && (
+            <div className="mt-6 flex gap-4 justify-center bg-green-600 bg-opacity-90 py-3 rounded-lg">
+              <Button onClick={executeKan} className="bg-white text-gray-900 hover:bg-gray-100">
+                カン
+              </Button>
+              <Button onClick={skipKan} variant="outline" className="border-white text-white hover:bg-white hover:text-gray-900">
+                スキップ
+              </Button>
             </div>
           )}
 
